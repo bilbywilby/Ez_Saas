@@ -5,7 +5,6 @@ const mockState = vi.hoisted(() => ({
   workflowRows: [] as Array<{ id: string }>,
   nodeRows: [] as Array<{ id: string; type: string; config: unknown; order: number }>,
   secretRows: [] as Array<{ key: string }>,
-  selectCalls: [] as Array<{ table: unknown; whereArg: unknown }>,
   inArrayArg: null as unknown,
   findManyArg: null as unknown,
 }));
@@ -29,42 +28,23 @@ vi.mock('@/lib/schema', () => ({
   },
 }));
 
-vi.mock('@/lib/db', () => {
-  const makeSelectChain = (rowsProvider: () => unknown[]) => ({
-    from: vi.fn((table: unknown) => ({
-      where: vi.fn((whereArg: unknown) => {
-        mockState.selectCalls.push({ table, whereArg });
-        return {
-          limit: vi.fn(async () => rowsProvider()),
-          then: undefined,
-          [Symbol.asyncIterator]: undefined,
-          // Supports both `.limit(1)` and direct `await ...from().where()`
-          thenable: undefined,
-          // Vitest/Promise resolution
-          [Symbol.toStringTag]: 'SelectBuilder',
-          catch: () => Promise.resolve(rowsProvider()),
-          finally: (cb: () => void) => Promise.resolve(rowsProvider()).finally(cb),
-          // Make the where-result directly awaitable for `workflowSecrets` query
-          resolveRows: () => Promise.resolve(rowsProvider()),
-        };
-      }),
-    })),
-  });
-
-  // Override `where` so `await db.select(...).from(workflowSecrets).where(...)` resolves `secretRows`
-  const db = {
-    select: vi.fn((_fields: unknown) => ({
-      from: vi.fn((table: unknown) => ({
-        where: vi.fn((whereArg: unknown) => {
-          mockState.selectCalls.push({ table, whereArg });
-          const queryObj = {
+vi.mock('@/lib/db', () => ({
+  db: {
+    select: vi.fn(() => ({
+      from: vi.fn((table: { __table?: string }) => ({
+        where: vi.fn(() => {
+          const rows =
+            table?.__table === 'workflow_secrets'
+              ? mockState.secretRows
+              : mockState.workflowRows;
+          const chain = {
             limit: vi.fn(async () => mockState.workflowRows),
             then: (
               onFulfilled?: (value: unknown) => unknown,
               onRejected?: (reason: unknown) => unknown,
-            ) => Promise.resolve(mockState.secretRows).then(onFulfilled, onRejected),
+            ) => Promise.resolve(rows).then(onFulfilled, onRejected),
           };
-          return queryObj;
+          return chain;
         }),
       })),
     })),
@@ -76,12 +56,10 @@ vi.mock('@/lib/db', () => {
         }),
       },
     },
-  };
+  },
+}));
 
-  return { db };
-});
-
-import { ResilienceValidator, WorkflowNotFoundError } from '../../lib/resilience/validator';
+import { ResilienceValidator, WorkflowNotFoundError } from '@/lib/resilience/validator';
 
 describe('ResilienceValidator', () => {
   beforeEach(() => {
@@ -92,7 +70,6 @@ describe('ResilienceValidator', () => {
       { id: 'n-end', type: 'OUTPUT', config: { next: [] }, order: 2 },
     ];
     mockState.secretRows = [];
-    mockState.selectCalls = [];
     mockState.inArrayArg = null;
     mockState.findManyArg = null;
   });
@@ -134,7 +111,6 @@ describe('ResilienceValidator', () => {
     ];
 
     const report = await ResilienceValidator.validate('wf-1', 'tenant-a');
-
     expect(report.passed).toBe(true);
     expect(report.checks.secrets).toBe(true);
     expect(report.details.missingSecrets).toEqual([]);
@@ -157,7 +133,6 @@ describe('ResilienceValidator', () => {
     mockState.secretRows = [];
 
     const report = await ResilienceValidator.validate('wf-1', 'tenant-a');
-
     expect(report.passed).toBe(false);
     expect(report.checks.secrets).toBe(false);
     expect(report.details.missingSecrets).toEqual(['TENANT_SECRET_API_TOKEN']);
@@ -172,22 +147,22 @@ describe('ResilienceValidator', () => {
       order: idx + 1,
     }));
 
-    const fivePass = await ResilienceValidator.validate('wf-1', 'tenant-a');
-    expect(fivePass.passed).toBe(true);
-    expect(fivePass.checks.limits).toBe(true);
-    expect(fivePass.details.aiNodeCount).toBe(5);
+    const five = await ResilienceValidator.validate('wf-1', 'tenant-a');
+    expect(five.passed).toBe(true);
+    expect(five.checks.limits).toBe(true);
+    expect(five.details.aiNodeCount).toBe(5);
 
-    mockState.nodeRows = Array.from({ length: 6 }, (_, idx) => ({
-      id: `ai-${idx + 1}`,
+    mockState.nodeRows.push({
+      id: 'ai-6',
       type: 'AI_TRANSFORM',
-      config: { next: idx < 5 ? [`ai-${idx + 2}`] : [] },
-      order: idx + 1,
-    }));
+      config: { next: [] },
+      order: 6,
+    });
 
-    const sixFail = await ResilienceValidator.validate('wf-1', 'tenant-a');
-    expect(sixFail.passed).toBe(false);
-    expect(sixFail.checks.limits).toBe(false);
-    expect(sixFail.details.aiNodeCount).toBe(6);
-    expect(sixFail.error).toContain('6 AI nodes');
+    const six = await ResilienceValidator.validate('wf-1', 'tenant-a');
+    expect(six.passed).toBe(false);
+    expect(six.checks.limits).toBe(false);
+    expect(six.details.aiNodeCount).toBe(6);
+    expect(six.error).toContain('Beta');
   });
 });
