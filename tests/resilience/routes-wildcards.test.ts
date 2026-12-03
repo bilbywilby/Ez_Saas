@@ -1,7 +1,14 @@
 //HR tests/resilience/routes-wildcards.test.ts
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const mockState = vi.hoisted(() => ({
+const mockState = vi.hoisted(() => {
+  class MockWorkflowNotFoundError extends Error {
+    constructor(workflowId: string) {
+      super(`Workflow ${workflowId} not found for tenant`);
+      this.name = 'WorkflowNotFoundError';
+    }
+  }
+  return ({
   session: null as { user?: { tenantId?: string } } | null,
   validateCalls: 0,
   validateResult: {
@@ -20,7 +27,8 @@ const mockState = vi.hoisted(() => ({
   updateQueue: [] as Array<Array<Record<string, unknown>>>,
   updateCalls: [] as Array<{ setArg: unknown; whereArg: unknown }>,
   ltCalls: [] as Array<{ col: unknown; val: unknown }>,
-}));
+  MockWorkflowNotFoundError,
+  };});
 
 vi.mock('next/server', () => ({
   NextRequest: class MockNextRequest {
@@ -77,15 +85,9 @@ vi.mock('@/lib/db', () => ({
   },
 }));
 
-class MockWorkflowNotFoundError extends Error {
-  constructor(workflowId: string) {
-    super(`Workflow ${workflowId} not found for tenant`);
-    this.name = 'WorkflowNotFoundError';
-  }
-}
 
 vi.mock('@/lib/resilience/validator', () => ({
-  WorkflowNotFoundError: MockWorkflowNotFoundError,
+  WorkflowNotFoundError: mockState.MockWorkflowNotFoundError,
   ResilienceValidator: {
     validate: vi.fn(async () => {
       mockState.validateCalls += 1;
