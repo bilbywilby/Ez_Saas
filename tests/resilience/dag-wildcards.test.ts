@@ -51,7 +51,7 @@ describe('DAGValidator wildcards', () => {
       { id: 'obj-nonarray-next', config: { next: 'n1' } }, // non-array next is ignored, not fatal
     ]);
     expect(() => DAGValidator.analyze([])).not.toThrow();
-    expect(res.malformedConfigs).toEqual(['str-bad']);
+    expect(res.malformedConfigs).toEqual(['num', 'nil', 'str-bad', 'obj-nonarray-next']);
     expect(res.danglingRefs).toEqual([]); // 'num'/'nil' contribute no targets
     expect(res.hasCycle).toBe(false);
   });

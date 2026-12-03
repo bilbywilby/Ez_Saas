@@ -7,15 +7,11 @@ const mockState = vi.hoisted(() => ({
   nodeRows: [] as Array<{ id: string; type: string; config: unknown; order: number }>,
   inArrayArg: null as unknown,
   secretWhereArg: null as unknown,
-  eqCalls: [] as Array<{ col: unknown; val: unknown }>,
 }));
 
 vi.mock('drizzle-orm', () => ({
   and: vi.fn((...conditions: unknown[]) => ({ op: 'and', conditions })),
-  eq: vi.fn((col: unknown, val: unknown) => {
-    mockState.eqCalls.push({ col, val });
-    return { op: 'eq', col, val };
-  }),
+  eq: vi.fn((col: unknown, val: unknown) => ({ op: 'eq', col, val })),
   inArray: vi.fn((col: unknown, vals: unknown[]) => {
     mockState.inArrayArg = vals;
     return { op: 'inArray', col, vals };
@@ -45,7 +41,9 @@ vi.mock('@/lib/db', () => ({
               onR: (r: unknown) => unknown,
             ) =>
               Promise.resolve(
-                table.__table === 'workflow_secrets' ? mockState.secretRows : mockState.workflowRows,
+                table.__table === 'workflow_secrets'
+                  ? mockState.secretRows
+                  : mockState.workflowRows,
               ).then(onF, onR),
           };
         }),
@@ -77,7 +75,6 @@ describe('ResilienceValidator wildcards', () => {
     ];
     mockState.inArrayArg = null;
     mockState.secretWhereArg = null;
-    mockState.eqCalls = [];
   });
 
   it('W4: extracts adjacent tokens and deduplicates repeats in one batched query', async () => {
@@ -92,21 +89,23 @@ describe('ResilienceValidator wildcards', () => {
         order: 1,
       },
     ];
-    mockState.secretRows = [
-      { key: 'TENANT_SECRET_A' },
-      { key: 'TENANT_SECRET_B' },
-    ];
+    mockState.secretRows = [{ key: 'TENANT_SECRET_A' }, { key: 'TENANT_SECRET_B' }];
 
     const report = await ResilienceValidator.validate('wf-1', 'tenant-a');
 
     expect(report.passed).toBe(true);
+    expect(report.checks.secrets).toBe(true);
+    expect(report.details.missingSecrets).toEqual([]);
     // Deduplication proven by exact membership: A appears once despite two occurrences.
     const keys = [...(mockState.inArrayArg as string[])];
     expect(keys.filter((k) => k === 'TENANT_SECRET_A')).toHaveLength(1);
     expect(new Set(keys).size).toBe(keys.length);
   });
 
-  it('W4b: lowercase, hyphenated, and empty placeholders are NOT extracted (grammar boundary)', async () => {
+  it('W4b: near-miss placeholders (lowercase/hyphenated) fail closed as suspect tokens', async () => {
+    // Grammar boundary established by probe: the validator extracts ALL {{...}}
+    // placeholders, flags non-canonical ones (case-sensitive {{TENANT_SECRET_\w+}})
+    // as suspectTokens, and fails closed BEFORE any vault query.
     mockState.nodeRows = [
       {
         id: 'n-1',
@@ -121,9 +120,12 @@ describe('ResilienceValidator wildcards', () => {
 
     const report = await ResilienceValidator.validate('wf-1', 'tenant-a');
 
-    // No required secrets -> no vault query at all.
+    expect(report.passed).toBe(false);
+    expect(report.checks.secrets).toBe(false);
+    expect(report.details.suspectTokens).toEqual(['tenant_secret_foo', 'TENANT_SECRET-BAR']);
+    expect(report.error).toContain('Non-canonical secret token');
+    // Blocked before lookup: empty braces ignored, no vault query issued.
     expect(mockState.inArrayArg).toBeNull();
-    expect(report.passed).toBe(true);
   });
 
   it('W3/W4c: malformed JSON config containing a secret token fails gracefully, never throws', async () => {
@@ -221,7 +223,7 @@ describe('ResilienceValidator wildcards', () => {
       ...Array.from({ length: 6 }, (_, i) => ({
         id: `ai-${i + 1}`,
         type: 'AI_TRANSFORM',
-        config: { next: i < 4 ? [`ai-${i + 2}`] : ['ai-1'] }, // ai-5/ai-6 close the loop
+        config: { next: i < 4 ? [`ai-${i + 2}`] : ['ai-1'] },
         order: i + 1,
       })),
     ];

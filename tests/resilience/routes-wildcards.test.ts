@@ -8,8 +8,8 @@ const mockState = vi.hoisted(() => {
       this.name = 'WorkflowNotFoundError';
     }
   }
-  return ({
-  session: null as { user?: { tenantId?: string } } | null,
+  return {
+    session: null as { user?: { tenantId?: string } } | null,
   validateCalls: 0,
   validateResult: {
     passed: true,
@@ -26,9 +26,10 @@ const mockState = vi.hoisted(() => {
   },
   updateQueue: [] as Array<Array<Record<string, unknown>>>,
   updateCalls: [] as Array<{ setArg: unknown; whereArg: unknown }>,
-  ltCalls: [] as Array<{ col: unknown; val: unknown }>,
-  MockWorkflowNotFoundError,
-  };});
+    ltCalls: [] as Array<{ col: unknown; val: unknown }>,
+    MockWorkflowNotFoundError,
+  };
+});
 
 vi.mock('next/server', () => ({
   NextRequest: class MockNextRequest {
