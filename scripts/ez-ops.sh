@@ -42,6 +42,28 @@ need_file() { # need_file <path> <human name>
 }
 
 # ---------------------------------------------------------------- dashboard
+collect_repos() {
+  local cfg="${EZ_REPOS_FILE:-$HOME/.ez_repos}"
+  if [[ -r "$cfg" ]]; then
+    while IFS= read -r line || [[ -n "$line" ]]; do
+      line="${line%%#*}"
+      line="${line#"${line%%[![:space:]]*}"}"
+      line="${line%"${line##*[![:space:]]}"}"
+      if [[ -n "$line" ]]; then
+        if [[ "$line" == "~" ]]; then
+          printf '%s\n' "$HOME"
+        elif [[ "$line" == "~/"* ]]; then
+          printf '%s/%s\n' "$HOME" "${line#~/}"
+        else
+          printf '%s\n' "$line"
+        fi
+      fi
+    done < "$cfg"
+  else
+    printf '%s\n' "$EZ_ROOT" "$HOME/projects/xlean-omega"
+  fi
+}
+
 dashboard() {
   header
   printf '%b1. DEVICE%b\n' "$C_B" "$C_0"
@@ -74,7 +96,7 @@ dashboard() {
   printf '\n'
 
   printf '%b5. REPOS%b\n' "$C_B" "$C_0"
-  for repo in "$EZ_ROOT" "$HOME/projects/xlean-omega"; do
+  while IFS= read -r repo; do
     if [[ -d "$repo/.git" ]]; then
       ( cd "$repo" && printf '  %s: %s | dirty:%s | HEAD: %s\n' \
         "$(basename "$repo")" \
@@ -82,14 +104,90 @@ dashboard() {
         "$(git status --porcelain 2>/dev/null | wc -l | tr -d ' ')" \
         "$(git log -1 --format='%h %s' 2>/dev/null)" )
     fi
-  done
+  done < <(collect_repos)
   log_action "dashboard viewed"
   pause
 }
 
 # ----------------------------------------------------------- service center
+service_center_status() {
+  printf '%bSERVICE STATUS%b\n' "$C_B" "$C_0"
+  if [[ -x "$PREFIX_DIR/bin/sv" ]]; then
+    "$PREFIX_DIR/bin/sv" status "$SVC_NAME"
+  else
+    printf 'sv not found at %s/bin/sv\n' "$PREFIX_DIR"
+  fi
+}
+
+usage() {
+cat <<'EOF'
+Usage: ez-ops.sh [OPTIONS]
+
+(no flags)   Launch interactive operator console
+--dashboard  Print system health dashboard and exit
+--status     Print service center status and exit
+--smoke      Run non-interactive smoke check (dashboard + log) and exit
+-h, --help   Show this help text and exit
+EOF
+}
+
+require_fn() {
+local fn_name="$1"
+if ! declare -F "$fn_name" >/dev/null 2>&1; then
+  printf 'Error: required function "%s" is not defined in scripts/ez-ops.sh\n' "$fn_name" >&2
+  exit 2
+fi
+}
+
+run_cli_flag() {
+case "${1:-}" in
+  -h|--help)
+    usage
+    exit 0
+    ;;
+  --dashboard)
+    if declare -F "dashboard" >/dev/null 2>&1; then
+      "dashboard"
+    else
+      printf 'Error: %s not defined\n' "dashboard" >&2
+      exit 2
+    fi
+    log_action "cli --dashboard"
+    exit 0
+    ;;
+  --status)
+    if declare -F "service_center_status" >/dev/null 2>&1; then
+      "service_center_status"
+    else
+      printf 'Error: %s not defined\n' "service_center_status" >&2
+      exit 2
+    fi
+    log_action "cli --status"
+    exit 0
+    ;;
+  --smoke)
+    if declare -F "dashboard" >/dev/null 2>&1; then
+      "dashboard" >/dev/null
+    fi
+    log_action "cli --smoke OK"
+    printf 'SMOKE: cli ok\n'
+    exit 0
+    ;;
+  *)
+    printf 'Unknown option: %s\n' "$1" >&2
+    usage >&2
+    exit 2
+    ;;
+esac
+}
+
+if [ "$#" -gt 0 ]; then
+run_cli_flag "$1"
+fi
+
+
 service_center() {
-  while true; do
+while true; do
     header
     printf '%bSERVICE CENTER — %s%b\n\n' "$C_B" "$SVC_NAME" "$C_0"
     printf '  1) status          2) tail svlogd (50 lines)\n'
@@ -343,3 +441,52 @@ main() {
 }
 
 main "$@"
+
+# --------------------------------------------------------- omega dag bridge
+omega_query_nodes() {
+  local input_file="$1"
+  local pattern="${2:-**}"
+  local delim="${3:-.}"
+  local format="${4:-json}"
+  local root="${EZ_ROOT:-$HOME/ez_saas}"
+
+  if [[ ! -f "$input_file" ]]; then
+    printf 'Error: DAG nodes file not found: %s\n' "$input_file" >&2
+    return 2
+  fi
+
+  node "$root/scripts/omega-query.mjs" match \
+    --input "$input_file" \
+    --pattern "$pattern" \
+    --delimiter "$delim" \
+    --format "$format" </dev/null
+}
+
+omega_retryable_nodes() {
+  local input_file="$1"
+  local pattern="${2:-**@failed}"
+  local max_retries="${3:-3}"
+  local blocked_tags="${4:-}"
+  local format="${5:-json}"
+  local root="${EZ_ROOT:-$HOME/ez_saas}"
+
+  if [[ ! -f "$input_file" ]]; then
+    printf 'Error: DAG nodes file not found: %s\n' "$input_file" >&2
+    return 2
+  fi
+
+  if [[ -n "$blocked_tags" ]]; then
+    node "$root/scripts/omega-query.mjs" retryable \
+      --input "$input_file" \
+      --pattern "$pattern" \
+      --max-retries "$max_retries" \
+      --blocked-tags "$blocked_tags" \
+      --format "$format" </dev/null
+  else
+    node "$root/scripts/omega-query.mjs" retryable \
+      --input "$input_file" \
+      --pattern "$pattern" \
+      --max-retries "$max_retries" \
+      --format "$format" </dev/null
+  fi
+}
