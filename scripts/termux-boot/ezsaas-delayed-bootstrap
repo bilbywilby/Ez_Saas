@@ -1,0 +1,26 @@
+#!/data/data/com.termux/files/usr/bin/bash
+set -euo pipefail
+umask 077
+
+# Wait 15 minutes after boot so runit/supervisord services settle
+sleep 900
+
+APP="$HOME/ez_saas"
+LOG="$APP/logs/bootstrap-maintain.log"
+mkdir -p -- "$APP/logs" && chmod 700 -- "$APP/logs"
+
+printf '=== delayed bootstrap run %s ===\n' "$(date -Iseconds)" >> "$LOG"
+
+if [[ -x "$APP/scripts/bootstrap_maintain.sh" ]]; then
+  "$APP/scripts/bootstrap_maintain.sh" >> "$LOG" 2>&1
+elif [[ -x "$HOME/termux_master_ultra/install.sh" ]]; then
+  "$HOME/termux_master_ultra/install.sh" --json-summary >> "$LOG" 2>&1
+else
+  printf 'No maintenance entrypoint executable found\n' >> "$LOG"
+fi
+
+SVLOG="${PREFIX:-/data/data/com.termux/files/usr}/var/service/termux-master-ultra/log/main/current"
+if [[ -r "$SVLOG" ]]; then
+  printf -- '--- svlogd tail ---\n' >> "$LOG"
+  tail -n 50 -- "$SVLOG" >> "$LOG" 2>&1
+fi
